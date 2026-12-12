@@ -1,0 +1,189 @@
+name: Atmosphere TLS update
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force_release:
+        description: Rebuild and publish the current version even when the package3 pair is unchanged
+        required: false
+        type: boolean
+        default: false
+  repository_dispatch:
+    types: [atmos-tls]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: atmosphere-tls-update
+  cancel-in-progress: false
+
+env:
+  ATMOSPHERE_REPO: Atmosphere-NX/Atmosphere
+  ATMOS_TLS_REPO: sthetix/Atmos-TLS
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check Atmos-TLS token
+        env:
+          TOKEN: ${{ secrets.ATMOS_TLS_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::ATMOS_TLS_TOKEN is not set. Add a fine-grained token with Actions read access to $ATMOS_TLS_REPO."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve latest Atmosphere release
+        id: atmosphere
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/$ATMOSPHERE_REPO/releases/latest" --jq .tag_name)
+          if [[ ! "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected Atmosphere release tag: $tag"
+            exit 1
+          fi
+          sha=$(gh api "repos/$ATMOSPHERE_REPO/commits/$tag" --jq .sha)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Find Atmos-TLS artifact
+        id: artifact
+        env:
+          GH_TOKEN: ${{ secrets.ATMOS_TLS_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${{ steps.atmosphere.outputs.tag }}"
+          sha="${{ steps.atmosphere.outputs.sha }}"
+          prefix="atmos-tls-$tag-${sha:0:12}-"
+          artifact=$(gh api --paginate "repos/$ATMOS_TLS_REPO/actions/artifacts?per_page=100" \
+            | jq -s --arg prefix "$prefix" \
+              '[.[].artifacts[] | select((.expired | not) and (.name | startswith($prefix)))] | sort_by(.created_at) | last // empty')
+          if [[ -z "$artifact" || "$artifact" == "null" ]]; then
+            echo "::notice::No unexpired Atmos-TLS artifact for Atmosphere $tag ($sha) yet."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "found=true"
+            echo "id=$(jq -r .id <<<"$artifact")"
+            echo "name=$(jq -r .name <<<"$artifact")"
+          } >> "$GITHUB_OUTPUT"
+          echo "Resolved $(jq -r .name <<<"$artifact")"
+
+      - name: Download Atmos-TLS artifact
+        if: steps.artifact.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.ATMOS_TLS_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/atmos-tls"
+          gh api "repos/$ATMOS_TLS_REPO/actions/artifacts/${{ steps.artifact.outputs.id }}/zip" > "$RUNNER_TEMP/atmos-tls.zip"
+          unzip -q "$RUNNER_TEMP/atmos-tls.zip" -d "$RUNNER_TEMP/atmos-tls"
+          (cd "$RUNNER_TEMP/atmos-tls" && sha256sum -c SHA256SUMS)
+
+      - name: Download official Atmosphere release
+        if: steps.artifact.outputs.found == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/atmosphere/stock"
+          gh release download "${{ steps.atmosphere.outputs.tag }}" \
+            --repo "$ATMOSPHERE_REPO" \
+            --pattern 'atmosphere-*.zip' \
+            --dir "$RUNNER_TEMP/atmosphere" \
+            --clobber
+          unzip -q "$RUNNER_TEMP/atmosphere"/atmosphere-*.zip -d "$RUNNER_TEMP/atmosphere/stock"
+          test -f "$RUNNER_TEMP/atmosphere/stock/atmosphere/package3"
+
+      - name: Validate package3 pair and update compatibility data
+        id: stage
+        if: steps.artifact.outputs.found == 'true'
+        run: |
+          python3 tools/tce_update.py \
+            --version "${{ steps.atmosphere.outputs.tag }}" \
+            --upstream-commit "${{ steps.atmosphere.outputs.sha }}" \
+            --artifact-name "${{ steps.artifact.outputs.name }}" \
+            --tls-package3 "$RUNNER_TEMP/atmos-tls/package3" \
+            --stock-package3 "$RUNNER_TEMP/atmosphere/stock/atmosphere/package3" \
+            --build-info "$RUNNER_TEMP/atmos-tls/build-info.txt" \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Check existing release
+        id: release
+        if: steps.stage.outputs.changed == 'false'
+        run: |
+          if gh release view "${{ steps.stage.outputs.kitnx_version }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build KitNX
+        if: steps.stage.outputs.changed == 'true' || steps.release.outputs.exists == 'false' || inputs.force_release == true
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -v "$PWD:/work" \
+            -w /work \
+            devkitpro/devkitarm:latest \
+            make -j2
+          test -f "output/KitNX-${{ steps.stage.outputs.kitnx_version }}.zip"
+
+      - name: Commit compatibility update
+        if: steps.stage.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          version="${{ steps.stage.outputs.version }}"
+          kitnx_version="${{ steps.stage.outputs.kitnx_version }}"
+          git config user.name "sthetix"
+          git config user.email "22261135+sthetix@users.noreply.github.com"
+          git add Versions.inc source/tce_generated.h config/kitnx/tce/version
+          git add "config/kitnx/tce/$version/package3" "package3/$version/package3"
+          git add loader/payload_00.h loader/payload_01.h keygen/tsec_keygen.h
+          git commit -m "Update KitNX to $kitnx_version with Atmosphere $version compatibility"
+          git push origin HEAD:main
+
+      - name: Publish release
+        if: steps.stage.outputs.changed == 'true' || steps.release.outputs.exists == 'false' || inputs.force_release == true
+        run: |
+          set -euo pipefail
+          version="${{ steps.stage.outputs.version }}"
+          kitnx_version="${{ steps.stage.outputs.kitnx_version }}"
+          tag="$kitnx_version"
+          archive="output/KitNX-$kitnx_version.zip"
+          test -f "$archive"
+          head_commit=$(git rev-parse HEAD)
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            tag_commit=$(git rev-parse "$tag^{commit}")
+            if [[ "$tag_commit" != "$head_commit" ]]; then
+              echo "::error::Tag $tag already points at $tag_commit instead of $head_commit."
+              exit 1
+            fi
+          else
+            git tag "$tag"
+            git push origin "$tag"
+          fi
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          Atmosphere $version compatibility.
+
+          - Atmos-TLS artifact: ${{ steps.stage.outputs.artifact }}
+          - Upstream commit: ${{ steps.stage.outputs.upstream_commit }}
+          - Stock package3 SHA-256: ${{ steps.stage.outputs.stock_sha256 }}
+          - Tinfoil package3 SHA-256: ${{ steps.stage.outputs.tls_sha256 }}
+          EOF
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$archive" --clobber
+            gh release edit "$tag" --notes-file "$RUNNER_TEMP/release-notes.md"
+          else
+            gh release create "$tag" "$archive" --title "KitNX $kitnx_version" --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi

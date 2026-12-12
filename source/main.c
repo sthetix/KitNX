@@ -50,6 +50,7 @@
 #include <utils/list.h>
 #include <utils/sprintf.h>
 #include <utils/util.h>
+#include "tce_generated.h"
 
 hekate_config h_cfg;
 boot_cfg_t __attribute__((section ("._boot_cfg"))) b_cfg;
@@ -311,8 +312,6 @@ void launch_hekate()
 #define PACKAGE3_PATH "sd:/atmosphere/package3"
 #define BOOTLOGO_EMUMMC_PATH "sd:/bootloader/res/emummc.bmp"
 #define BOOTLOGO_SYSMMC_PATH "sd:/bootloader/res/sysmmc.bmp"
-#define TINFOIL_ATMOSPHERE_VERSION "1.12.2"
-#define TINFOIL_PACKAGE3_PATH "sd:/config/kitnx/tce/1.12.2/package3"
 #define TINFOIL_EMUMMC_PATH "sd:/config/kitnx/tce/emummc.bmp"
 #define TINFOIL_SYSMMC_PATH "sd:/config/kitnx/tce/sysmmc.bmp"
 #define TINFOIL_BACKUP_PACKAGE3_PATH "sd:/config/kitnx/tce/backup/package3"
@@ -409,20 +408,6 @@ const char *sys_settings_both_online =
 "[atmosphere]\n"
 "enable_dns_mitm = u8!0x0\n"
 "add_defaults_to_dns_hosts = u8!0x0\n";
-
-static const u8 package3_stock_sha256[SE_SHA_256_SIZE] = {
-	0x94, 0x6B, 0xB5, 0xA8, 0x5C, 0x35, 0xB1, 0x20,
-	0x4D, 0xFE, 0xAE, 0x23, 0x0A, 0xD3, 0x41, 0x58,
-	0x03, 0xE0, 0x84, 0x87, 0x45, 0xBB, 0x41, 0xF8,
-	0xE0, 0xCC, 0xEE, 0x4F, 0xF2, 0x7A, 0x96, 0xF9
-};
-
-static const u8 package3_tinfoil_sha256[SE_SHA_256_SIZE] = {
-	0x11, 0x3E, 0x1E, 0x67, 0xBC, 0xF6, 0x94, 0x20,
-	0xDF, 0x24, 0x95, 0x88, 0x7F, 0xF7, 0x17, 0x95,
-	0xAE, 0x5D, 0xBC, 0x4E, 0x34, 0xD5, 0xA9, 0xC9,
-	0xD7, 0xD2, 0xB2, 0x1A, 0x8F, 0xEF, 0x96, 0x7B
-};
 
 static const u8 emummc_tinfoil_sha256[SE_SHA_256_SIZE] = {
 	0x78, 0x09, 0x76, 0xEB, 0xC7, 0xAE, 0x69, 0x74,
@@ -1419,7 +1404,7 @@ ment_t ment_top[] = {
 	MDEF_HANDLER("Allow Nintendo Connectivity", set_sysmmc_online, COLOR_TURQUOISE),
 	MDEF_CHGLINE(),
 	MDEF_CAPTION("--- Compatibility Tools ---", COLOR_WHITE),
-	MDEF_HANDLER("Apply Tinfoil Compatibility 1.12.2", apply_tinfoil_compatibility, COLOR_TURQUOISE),
+	MDEF_HANDLER("Apply Tinfoil Compatibility " TINFOIL_ATMOSPHERE_VERSION, apply_tinfoil_compatibility, COLOR_TURQUOISE),
 	MDEF_HANDLER("Restore Original Package3", restore_original_package3, COLOR_TURQUOISE),
 	MDEF_CHGLINE(),
 	MDEF_CAPTION("--- NXTheme Recovery ---", COLOR_WHITE),

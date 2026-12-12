@@ -48,6 +48,23 @@ Keep NAND and SD-card backups. Allowing sysMMC network access does not remove ba
 
 Tinfoil compatibility files are stored under `config/kitnx/tce/`. Existing backups under `config/netman/tce/backup/` remain available as a restore fallback.
 
+## Automated Compatibility Updates
+
+The `Atmosphere TLS update` workflow keeps the bundled Tinfoil `package3` in
+sync with the latest Atmos-TLS build. It resolves the latest Atmosphere release,
+downloads the matching Atmos-TLS artifact, verifies its checksums and `package3`
+header, compares it with the official `package3`, then builds and publishes a
+new KitNX release whenever the pair changes.
+
+Setup:
+
+- Add `ATMOS_TLS_TOKEN` as a repository secret. Use a fine-grained token with
+  read access to Actions in `sthetix/Atmos-TLS`.
+- Optionally, trigger the workflow from the Atmos-TLS workflow after upload:
+  `gh api repos/sthetix/KitNX/dispatches -f event_type=atmos-tls`.
+- The workflow also runs every six hours. Each new official and modified
+  `package3` pair bumps the KitNX patch version.
+
 ## Building from Source
 
 Set up devkitPro/devkitARM, then run:

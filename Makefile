@@ -11,6 +11,7 @@ include $(DEVKITARM)/base_rules
 IPL_LOAD_ADDR := 0x40008000
 MAGIC = 0x4B434F4C #"LOCK"
 include ./Versions.inc
+TCE_VERSION := $(shell cat config/kitnx/tce/version | tr -d '\r')
 
 ################################################################################
 
@@ -83,9 +84,9 @@ zip: $(LDRDIR)
 	@echo "Creating release zip..."
 	@rm -rf $(OUTPUTDIR)/zip_temp
 	@mkdir -p $(OUTPUTDIR)/zip_temp/bootloader/payloads
-	@mkdir -p $(OUTPUTDIR)/zip_temp/config/kitnx/tce/1.12.2
+	@mkdir -p $(OUTPUTDIR)/zip_temp/config/kitnx/tce/$(TCE_VERSION)
 	@cp $(OUTPUTDIR)/$(TARGET).bin $(OUTPUTDIR)/zip_temp/bootloader/payloads/$(TARGET).bin
-	@cp config/kitnx/tce/1.12.2/package3 $(OUTPUTDIR)/zip_temp/config/kitnx/tce/1.12.2/package3
+	@cp config/kitnx/tce/$(TCE_VERSION)/package3 $(OUTPUTDIR)/zip_temp/config/kitnx/tce/$(TCE_VERSION)/package3
 	@cp config/kitnx/tce/emummc.bmp $(OUTPUTDIR)/zip_temp/config/kitnx/tce/emummc.bmp
 	@cp config/kitnx/tce/sysmmc.bmp $(OUTPUTDIR)/zip_temp/config/kitnx/tce/sysmmc.bmp
 	@cd $(OUTPUTDIR)/zip_temp && zip -r ../$(TARGET)-$(LPVERSION_MAJOR).$(LPVERSION_MINOR).$(LPVERSION_BUGFX).zip .
