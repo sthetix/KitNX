@@ -111,11 +111,24 @@ def bump_patch(path: Path) -> None:
     if not path.is_file():
         die(f"version file not found: {path}")
     text = path.read_text(encoding="utf-8")
-    match = re.search(r"^(LPVERSION_BUGFX\s*:=\s*)(\d+)(\s*)$", text, re.MULTILINE)
-    if not match:
-        die(f"{path}: LPVERSION_BUGFX not found")
-    bumped = text[:match.start(2)] + str(int(match.group(2)) + 1) + text[match.end(2):]
-    write_text(path, bumped)
+    values = read_versions(path)
+    major, minor, patch = values["MAJOR"], values["MINOR"], values["BUGFX"]
+    patch += 1
+    if patch > 9:
+        patch = 0
+        minor += 1
+    if minor > 9:
+        minor = 0
+        major += 1
+    for key, value in (("MAJOR", major), ("MINOR", minor), ("BUGFX", patch)):
+        text = re.sub(
+            rf"^(LPVERSION_{key}\s*:=\s*)\d+",
+            rf"\g<1>{value}",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+    write_text(path, text)
 
 
 def copy_file(source: Path, destination: Path) -> None:

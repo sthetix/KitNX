@@ -24,6 +24,8 @@ OBJS = $(addprefix $(BUILDDIR)/$(TARGET)/, \
 	start.o loader.o lz.o \
 )
 
+$(OBJS): ../Versions.inc
+
 ################################################################################
 
 CUSTOMDEFINES := -DLP_MAGIC=$(MAGIC)

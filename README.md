@@ -63,7 +63,7 @@ Setup:
 - Optionally, trigger the workflow from the Atmos-TLS workflow after upload:
   `gh api repos/sthetix/KitNX/dispatches -f event_type=atmos-tls`.
 - The workflow also runs every six hours. Each new official and modified
-  `package3` pair bumps the KitNX patch version.
+  `package3` pair bumps the KitNX version.
 
 ## Building from Source
 

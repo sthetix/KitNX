@@ -23,6 +23,7 @@ concurrency:
 env:
   ATMOSPHERE_REPO: Atmosphere-NX/Atmosphere
   ATMOS_TLS_REPO: sthetix/Atmos-TLS
+  DEVKITARM_IMAGE: devkitpro/devkitarm:20260610@sha256:116afba8df8453961de2936ffab20dd441edf4d682856c1ec8b0e53d7ed0bbf5
   GH_TOKEN: ${{ github.token }}
 
 jobs:
@@ -64,6 +65,13 @@ jobs:
           set -euo pipefail
           tag="${{ steps.atmosphere.outputs.tag }}"
           sha="${{ steps.atmosphere.outputs.sha }}"
+          current=$(tr -d '\r' < config/kitnx/tce/version)
+          highest=$(printf '%s\n%s\n' "$current" "$tag" | sort -V | tail -n 1)
+          if [[ "$tag" != "$highest" ]]; then
+            echo "::notice::Latest Atmosphere $tag is older than bundled $current; skipping."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           prefix="atmos-tls-$tag-${sha:0:12}-"
           artifact=$(gh api --paginate "repos/$ATMOS_TLS_REPO/actions/artifacts?per_page=100" \
             | jq -s --arg prefix "$prefix" \
@@ -95,13 +103,28 @@ jobs:
         if: steps.artifact.outputs.found == 'true'
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/atmosphere/stock"
-          gh release download "${{ steps.atmosphere.outputs.tag }}" \
+          tag="${{ steps.atmosphere.outputs.tag }}"
+          assets=$(gh release view "$tag" \
             --repo "$ATMOSPHERE_REPO" \
-            --pattern 'atmosphere-*.zip' \
+            --json assets \
+            --jq '.assets[].name')
+          asset=""
+          while IFS= read -r name; do
+            case "$name" in
+              atmosphere-"$tag"-*.zip) asset="$name"; break ;;
+            esac
+          done <<<"$assets"
+          if [[ -z "$asset" ]]; then
+            echo "::error::No Atmosphere zip asset found for $tag."
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/atmosphere/stock"
+          gh release download "$tag" \
+            --repo "$ATMOSPHERE_REPO" \
+            --pattern "$asset" \
             --dir "$RUNNER_TEMP/atmosphere" \
             --clobber
-          unzip -q "$RUNNER_TEMP/atmosphere"/atmosphere-*.zip -d "$RUNNER_TEMP/atmosphere/stock"
+          unzip -q "$RUNNER_TEMP/atmosphere/$asset" -d "$RUNNER_TEMP/atmosphere/stock"
           test -f "$RUNNER_TEMP/atmosphere/stock/atmosphere/package3"
 
       - name: Validate package3 pair and update compatibility data
@@ -121,7 +144,11 @@ jobs:
         id: release
         if: steps.stage.outputs.changed == 'false'
         run: |
-          if gh release view "${{ steps.stage.outputs.kitnx_version }}" >/dev/null 2>&1; then
+          set -euo pipefail
+          version="${{ steps.stage.outputs.kitnx_version }}"
+          asset="KitNX-$version.zip"
+          assets=$(gh release view "$version" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null || true)
+          if [[ $'\n'"$assets"$'\n' == *$'\n'"$asset"$'\n'* ]]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
@@ -131,13 +158,22 @@ jobs:
         if: steps.stage.outputs.changed == 'true' || steps.release.outputs.exists == 'false' || inputs.force_release == true
         run: |
           set -euo pipefail
+          rm -rf build output
           docker run --rm \
             --user "$(id -u):$(id -g)" \
             -v "$PWD:/work" \
             -w /work \
-            devkitpro/devkitarm:latest \
+            "$DEVKITARM_IMAGE" \
             make -j2
-          test -f "output/KitNX-${{ steps.stage.outputs.kitnx_version }}.zip"
+          version="${{ steps.stage.outputs.version }}"
+          archive="output/KitNX-${{ steps.stage.outputs.kitnx_version }}.zip"
+          test -f "$archive"
+          actual_hash=$(unzip -p "$archive" "config/kitnx/tce/$version/package3" | sha256sum | cut -d' ' -f1)
+          if [[ "$actual_hash" != "${{ steps.stage.outputs.tls_sha256 }}" ]]; then
+            echo "::error::Bundled package3 hash mismatch: $actual_hash"
+            exit 1
+          fi
+          unzip -p "$archive" bootloader/payloads/KitNX.bin > /dev/null
 
       - name: Commit compatibility update
         if: steps.stage.outputs.changed == 'true'
@@ -181,9 +217,22 @@ jobs:
           - Stock package3 SHA-256: ${{ steps.stage.outputs.stock_sha256 }}
           - Tinfoil package3 SHA-256: ${{ steps.stage.outputs.tls_sha256 }}
           EOF
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "$archive" --clobber
-            gh release edit "$tag" --notes-file "$RUNNER_TEMP/release-notes.md"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" "$archive" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --notes-file "$RUNNER_TEMP/release-notes.md"
           else
-            gh release create "$tag" "$archive" --title "KitNX $kitnx_version" --notes-file "$RUNNER_TEMP/release-notes.md"
+            gh release create "$tag" "$archive" --repo "$GITHUB_REPOSITORY" --title "KitNX $kitnx_version" --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
+          local_digest="sha256:$(sha256sum "$archive" | cut -d' ' -f1)"
+          remote_digest=""
+          for ((attempt = 1; attempt <= 5; attempt++)); do
+            # shellcheck disable=SC2016
+            remote_digest=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets \
+              | jq -r --arg name "$(basename "$archive")" '.assets[] | select(.name == $name) | .digest // empty')
+            [[ "$remote_digest" == "$local_digest" ]] && break
+            sleep 2
+          done
+          if [[ "$remote_digest" != "$local_digest" ]]; then
+            echo "::error::Release asset digest mismatch: $remote_digest != $local_digest"
+            exit 1
           fi
