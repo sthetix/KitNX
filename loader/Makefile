@@ -13,6 +13,7 @@ include ../Versions.inc
 ################################################################################
 
 TARGET := loader
+.DEFAULT_GOAL := all
 BUILDDIR := ../build
 OUTPUTDIR := ../output
 BDKDIR := bdk

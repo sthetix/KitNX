@@ -16,6 +16,7 @@ TCE_VERSION := $(shell cat config/kitnx/tce/version | tr -d '\r')
 ################################################################################
 
 TARGET := KitNX
+.DEFAULT_GOAL := all
 BUILDDIR := build
 OUTPUTDIR := output
 SOURCEDIR := source

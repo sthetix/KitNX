@@ -847,6 +847,150 @@ static FRESULT remove_directory_recursive(const char *path)
 	return result;
 }
 
+static u32 macos_junk_files;
+static u32 macos_junk_dirs;
+static u32 macos_junk_errors;
+static u32 macos_junk_scanned;
+
+static bool is_macos_junk_file(const char *name)
+{
+	return !strcmp(name, ".DS_Store")
+		|| !strcmp(name, ".apDisk")
+		|| !strcmp(name, ".VolumeIcon.icns")
+		|| (name[0] == '.' && name[1] == '_');
+}
+
+static bool is_macos_junk_dir(const char *name)
+{
+	return !strcmp(name, ".DS_Store")
+		|| !strcmp(name, ".Trash")
+		|| !strcmp(name, ".Trashes")
+		|| !strcmp(name, ".Spotlight-V100")
+		|| !strcmp(name, ".fseventsd")
+		|| !strcmp(name, ".TemporaryItems")
+		|| !strcmp(name, "__MACOSX");
+}
+
+static char *join_sd_path(const char *base, const char *name)
+{
+	u32 base_len = strlen(base);
+	bool needs_slash = base_len && base[base_len - 1] != '/';
+	char *path = malloc(base_len + strlen(name) + 2);
+	if (!path)
+		return NULL;
+
+	s_printf(path, needs_slash ? "%s/%s" : "%s%s", base, name);
+	return path;
+}
+
+static void show_macos_junk_progress()
+{
+	gfx_con_setpos(UI_CONTENT_START_X, 120);
+	gfx_printf("Checked: %d  Removed: %d  Errors: %d      ", macos_junk_scanned,
+		macos_junk_files + macos_junk_dirs, macos_junk_errors);
+}
+
+static void clean_macos_junk_walk(const char *path)
+{
+	DIR dir;
+	FILINFO info;
+
+	if (f_opendir(&dir, path) != FR_OK)
+	{
+		macos_junk_errors++;
+		return;
+	}
+
+	while (f_readdir(&dir, &info) == FR_OK && info.fname[0])
+	{
+		if (!strcmp(info.fname, ".") || !strcmp(info.fname, ".."))
+			continue;
+
+		// The Nintendo folder is large and never contains macOS junk.
+		if (!strcmp(path, "sd:/") && !strcmp(info.fname, "Nintendo"))
+			continue;
+
+		char *child = join_sd_path(path, info.fname);
+		if (!child)
+		{
+			macos_junk_errors++;
+			continue;
+		}
+
+		if (info.fattrib & AM_DIR)
+		{
+			if (is_macos_junk_dir(info.fname))
+			{
+				if (remove_directory_recursive(child) == FR_OK)
+					macos_junk_dirs++;
+				else
+					macos_junk_errors++;
+			}
+			else
+				clean_macos_junk_walk(child);
+		}
+		else if (is_macos_junk_file(info.fname))
+		{
+			if (f_unlink(child) == FR_OK)
+				macos_junk_files++;
+			else
+				macos_junk_errors++;
+		}
+
+		free(child);
+
+		macos_junk_scanned++;
+		if (!(macos_junk_scanned & 63))
+			show_macos_junk_progress();
+	}
+
+	f_closedir(&dir);
+}
+
+void clean_macos_junk()
+{
+	draw_kitnx_screen("macOS Junk Cleanup");
+	gfx_printf("%kRemoves macOS metadata left on the SD card.\n\n", COLOR_WHITE);
+	gfx_printf("%kThe Nintendo folder is skipped.\n\n", COLOR_WHITE);
+
+	if (!confirm_destructive_action("This permanently deletes macOS junk files from the SD card."))
+		goto out;
+
+	if (!sd_mount())
+	{
+		EPRINTF("Failed to mount SD card!");
+		goto out;
+	}
+
+	draw_kitnx_screen("macOS Junk Cleanup");
+	gfx_printf("%kScanning SD card...\n\n", COLOR_WHITE);
+
+	macos_junk_files = 0;
+	macos_junk_dirs = 0;
+	macos_junk_errors = 0;
+	macos_junk_scanned = 0;
+
+	clean_macos_junk_walk("sd:/");
+
+	sd_end();
+
+	gfx_con_setpos(UI_CONTENT_START_X, 160);
+	gfx_printf("%kFiles removed: %d\n", COLOR_WHITE, macos_junk_files);
+	gfx_printf("%kFolders removed: %d\n", COLOR_WHITE, macos_junk_dirs);
+	if (macos_junk_errors)
+		gfx_printf("%kErrors: %d\n", COLOR_RED, macos_junk_errors);
+	else
+		gfx_printf("%kErrors: 0\n", COLOR_GREEN);
+
+	if (!macos_junk_files && !macos_junk_dirs)
+		gfx_printf("\n%kNo macOS junk files were found.\n", COLOR_GREEN);
+	else
+		gfx_printf("\n%kmacOS junk cleanup completed.\n", COLOR_GREEN);
+
+out:
+	wait_for_return();
+}
+
 void remove_installed_theme()
 {
 	draw_kitnx_screen("NXTheme Recovery");
@@ -955,6 +1099,7 @@ static bool delete_downgrade_save(bool is_sysmmc)
 static void repair_downgrade(bool repair_sysmmc, bool repair_emummc)
 {
 	draw_kitnx_screen("Downgrade Recovery");
+	gfx_printf("%kONLY for consoles that downgraded to firmware 20.5.0.\n\n", COLOR_WARNING);
 	gfx_printf("%kThis derives console keys and deletes SYSTEM/save/8000000000000073.\n", COLOR_WHITE);
 
 	if (!confirm_destructive_action("WARNING: This operation writes to an encrypted NAND SYSTEM partition."))
@@ -1410,10 +1555,13 @@ ment_t ment_top[] = {
 	MDEF_CAPTION("--- NXTheme Recovery ---", COLOR_WHITE),
 	MDEF_HANDLER("Remove Installed NXTheme", remove_installed_theme, COLOR_TURQUOISE),
 	MDEF_CHGLINE(),
-	MDEF_CAPTION("--- DowngradeFixer ---", COLOR_WHITE),
+	MDEF_CAPTION("--- DowngradeFixer (FW 20.5.0 only) ---", COLOR_WHITE),
 	MDEF_HANDLER("Fix Downgrade on SysMMC", repair_downgrade_sysmmc, COLOR_TURQUOISE),
 	MDEF_HANDLER("Fix Downgrade on EmuMMC", repair_downgrade_emummc, COLOR_TURQUOISE),
 	MDEF_HANDLER("Fix Downgrade on Both", repair_downgrade_both, COLOR_TURQUOISE),
+	MDEF_CHGLINE(),
+	MDEF_CAPTION("--- SD Card Tools ---", COLOR_WHITE),
+	MDEF_HANDLER("Clean macOS Junk Files", clean_macos_junk, COLOR_TURQUOISE),
 	MDEF_CHGLINE(),
 	MDEF_CAPTION("--- Navigation ---", COLOR_WHITE),
 	MDEF_HANDLER("View Current Status", show_current_config, COLOR_TURQUOISE),
