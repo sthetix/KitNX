@@ -52,14 +52,15 @@ Tinfoil compatibility files are stored under `config/kitnx/tce/`. Existing backu
 
 The `Atmosphere TLS update` workflow keeps the bundled Tinfoil `package3` in
 sync with the latest Atmos-TLS build. It resolves the latest Atmosphere release,
-downloads the matching Atmos-TLS artifact, verifies its checksums and `package3`
-header, compares it with the official `package3`, then builds and publishes a
-new KitNX release whenever the pair changes.
+waits until both the matching Atmos-TLS release ZIP and official Atmosphere
+release ZIP are available, verifies the Atmos-TLS ZIP digest and `package3`
+headers, compares the pair, then builds and publishes a new KitNX release
+whenever the pair changes.
 
 Setup:
 
 - Add `ATMOS_TLS_TOKEN` as a repository secret. Use a fine-grained token with
-  read access to Actions in `sthetix/Atmos-TLS`.
+  Contents read access (Releases) in `sthetix/Atmos-TLS`.
 - Optionally, trigger the workflow from the Atmos-TLS workflow after upload:
   `gh api repos/sthetix/KitNX/dispatches -f event_type=atmos-tls`.
 - The workflow also runs every six hours. Each new official and modified

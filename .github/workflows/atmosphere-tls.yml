@@ -36,7 +36,7 @@ jobs:
           TOKEN: ${{ secrets.ATMOS_TLS_TOKEN }}
         run: |
           if [ -z "$TOKEN" ]; then
-            echo "::error::ATMOS_TLS_TOKEN is not set. Add a fine-grained token with Actions read access to $ATMOS_TLS_REPO."
+            echo "::error::ATMOS_TLS_TOKEN is not set. Add a fine-grained token with Contents read access (Releases) to $ATMOS_TLS_REPO."
             exit 1
           fi
 
@@ -57,14 +57,13 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-      - name: Find Atmos-TLS artifact
-        id: artifact
+      - name: Find Atmos-TLS and Atmosphere release zips
+        id: releases
         env:
           GH_TOKEN: ${{ secrets.ATMOS_TLS_TOKEN }}
         run: |
           set -euo pipefail
           tag="${{ steps.atmosphere.outputs.tag }}"
-          sha="${{ steps.atmosphere.outputs.sha }}"
           current=$(tr -d '\r' < config/kitnx/tce/version)
           highest=$(printf '%s\n%s\n' "$current" "$tag" | sort -V | tail -n 1)
           if [[ "$tag" != "$highest" ]]; then
@@ -72,52 +71,66 @@ jobs:
             echo "found=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          prefix="atmos-tls-$tag-${sha:0:12}-"
-          artifact=$(gh api --paginate "repos/$ATMOS_TLS_REPO/actions/artifacts?per_page=100" \
-            | jq -s --arg prefix "$prefix" \
-              '[.[].artifacts[] | select((.expired | not) and (.name | startswith($prefix)))] | sort_by(.created_at) | last // empty')
-          if [[ -z "$artifact" || "$artifact" == "null" ]]; then
-            echo "::notice::No unexpired Atmos-TLS artifact for Atmosphere $tag ($sha) yet."
+          tls_tag="${tag}-tls"
+          tls_asset="Atmos-TLS-${tag}.zip"
+          tls_release=$(gh release view "$tls_tag" --repo "$ATMOS_TLS_REPO" --json assets 2>/dev/null || true)
+          tls_digest=$(jq -r --arg name "$tls_asset" '.assets[] | select(.name == $name) | .digest // empty' <<<"$tls_release")
+          if [[ -z "$tls_release" || -z "$tls_digest" ]]; then
+            echo "::notice::Atmos-TLS release $tls_tag with asset $tls_asset is not available yet."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          atmosphere_assets=$(gh release view "$tag" \
+            --repo "$ATMOSPHERE_REPO" \
+            --json assets \
+            --jq '.assets[].name')
+          atmosphere_asset=""
+          while IFS= read -r name; do
+            case "$name" in
+              atmosphere-"$tag"-*.zip) atmosphere_asset="$name"; break ;;
+            esac
+          done <<<"$atmosphere_assets"
+          if [[ -z "$atmosphere_asset" ]]; then
+            echo "::notice::Official Atmosphere $tag zip asset is not available yet."
             echo "found=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           {
             echo "found=true"
-            echo "id=$(jq -r .id <<<"$artifact")"
-            echo "name=$(jq -r .name <<<"$artifact")"
+            echo "tls_tag=$tls_tag"
+            echo "tls_asset=$tls_asset"
+            echo "tls_digest=$tls_digest"
+            echo "atmosphere_asset=$atmosphere_asset"
           } >> "$GITHUB_OUTPUT"
-          echo "Resolved $(jq -r .name <<<"$artifact")"
+          echo "Resolved Atmos-TLS $tls_asset and Atmosphere $atmosphere_asset"
 
-      - name: Download Atmos-TLS artifact
-        if: steps.artifact.outputs.found == 'true'
+      - name: Download Atmos-TLS release zip
+        if: steps.releases.outputs.found == 'true'
         env:
           GH_TOKEN: ${{ secrets.ATMOS_TLS_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/atmos-tls"
-          gh api "repos/$ATMOS_TLS_REPO/actions/artifacts/${{ steps.artifact.outputs.id }}/zip" > "$RUNNER_TEMP/atmos-tls.zip"
-          unzip -q "$RUNNER_TEMP/atmos-tls.zip" -d "$RUNNER_TEMP/atmos-tls"
-          (cd "$RUNNER_TEMP/atmos-tls" && sha256sum -c SHA256SUMS)
+          gh release download "${{ steps.releases.outputs.tls_tag }}" \
+            --repo "$ATMOS_TLS_REPO" \
+            --pattern "${{ steps.releases.outputs.tls_asset }}" \
+            --dir "$RUNNER_TEMP/atmos-tls" \
+            --clobber
+          archive="$RUNNER_TEMP/atmos-tls/${{ steps.releases.outputs.tls_asset }}"
+          actual_digest="sha256:$(sha256sum "$archive" | cut -d' ' -f1)"
+          if [[ "$actual_digest" != "${{ steps.releases.outputs.tls_digest }}" ]]; then
+            echo "::error::Atmos-TLS zip digest mismatch: $actual_digest != ${{ steps.releases.outputs.tls_digest }}"
+            exit 1
+          fi
+          unzip -q "$archive" -d "$RUNNER_TEMP/atmos-tls/extracted"
+          test -f "$RUNNER_TEMP/atmos-tls/extracted/atmosphere/package3"
 
-      - name: Download official Atmosphere release
-        if: steps.artifact.outputs.found == 'true'
+      - name: Download official Atmosphere release zip
+        if: steps.releases.outputs.found == 'true'
         run: |
           set -euo pipefail
           tag="${{ steps.atmosphere.outputs.tag }}"
-          assets=$(gh release view "$tag" \
-            --repo "$ATMOSPHERE_REPO" \
-            --json assets \
-            --jq '.assets[].name')
-          asset=""
-          while IFS= read -r name; do
-            case "$name" in
-              atmosphere-"$tag"-*.zip) asset="$name"; break ;;
-            esac
-          done <<<"$assets"
-          if [[ -z "$asset" ]]; then
-            echo "::error::No Atmosphere zip asset found for $tag."
-            exit 1
-          fi
+          asset="${{ steps.releases.outputs.atmosphere_asset }}"
           mkdir -p "$RUNNER_TEMP/atmosphere/stock"
           gh release download "$tag" \
             --repo "$ATMOSPHERE_REPO" \
@@ -129,20 +142,18 @@ jobs:
 
       - name: Validate package3 pair and update compatibility data
         id: stage
-        if: steps.artifact.outputs.found == 'true'
+        if: steps.releases.outputs.found == 'true'
         run: |
           python3 tools/tce_update.py \
             --version "${{ steps.atmosphere.outputs.tag }}" \
             --upstream-commit "${{ steps.atmosphere.outputs.sha }}" \
-            --artifact-name "${{ steps.artifact.outputs.name }}" \
-            --tls-package3 "$RUNNER_TEMP/atmos-tls/package3" \
+            --tls-package3 "$RUNNER_TEMP/atmos-tls/extracted/atmosphere/package3" \
             --stock-package3 "$RUNNER_TEMP/atmosphere/stock/atmosphere/package3" \
-            --build-info "$RUNNER_TEMP/atmos-tls/build-info.txt" \
             --github-output "$GITHUB_OUTPUT"
 
       - name: Check existing release
         id: release
-        if: steps.stage.outputs.changed == 'false'
+        if: steps.releases.outputs.found == 'true' && steps.stage.outputs.changed == 'false'
         run: |
           set -euo pipefail
           version="${{ steps.stage.outputs.kitnx_version }}"
@@ -155,10 +166,11 @@ jobs:
           fi
 
       - name: Build KitNX
-        if: steps.stage.outputs.changed == 'true' || steps.release.outputs.exists == 'false' || inputs.force_release == true
+        if: steps.releases.outputs.found == 'true' && (steps.stage.outputs.changed == 'true' || steps.release.outputs.exists == 'false' || inputs.force_release == true)
         run: |
           set -euo pipefail
           rm -rf build output
+          chmod +x tools/bin2c/bin2c tools/lz/lz77
           docker run --rm \
             --user "$(id -u):$(id -g)" \
             -v "$PWD:/work" \
@@ -176,7 +188,7 @@ jobs:
           unzip -p "$archive" bootloader/payloads/KitNX.bin > /dev/null
 
       - name: Commit compatibility update
-        if: steps.stage.outputs.changed == 'true'
+        if: steps.releases.outputs.found == 'true' && steps.stage.outputs.changed == 'true'
         run: |
           set -euo pipefail
           version="${{ steps.stage.outputs.version }}"
@@ -190,7 +202,7 @@ jobs:
           git push origin HEAD:main
 
       - name: Publish release
-        if: steps.stage.outputs.changed == 'true' || steps.release.outputs.exists == 'false' || inputs.force_release == true
+        if: steps.releases.outputs.found == 'true' && (steps.stage.outputs.changed == 'true' || steps.release.outputs.exists == 'false' || inputs.force_release == true)
         run: |
           set -euo pipefail
           version="${{ steps.stage.outputs.version }}"
@@ -212,7 +224,7 @@ jobs:
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           Atmosphere $version compatibility.
 
-          - Atmos-TLS artifact: ${{ steps.stage.outputs.artifact }}
+          - Atmos-TLS package: ${{ steps.releases.outputs.tls_asset }}
           - Upstream commit: ${{ steps.stage.outputs.upstream_commit }}
           - Stock package3 SHA-256: ${{ steps.stage.outputs.stock_sha256 }}
           - Tinfoil package3 SHA-256: ${{ steps.stage.outputs.tls_sha256 }}

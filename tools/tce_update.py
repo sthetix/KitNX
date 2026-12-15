@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Validate an Atmos-TLS package3 build and refresh KitNX compatibility data.
 
-The workflow downloads the Atmos-TLS artifact and the matching official
-Atmosphere release first. This script verifies that both package3 files are a
-valid pair for the same Atmosphere version, then stages them in the repository
+The workflow downloads the Atmos-TLS release ZIP and the matching official
+Atmosphere release ZIP first. This script verifies that both package3 files are
+a valid pair for the same Atmosphere version, then stages them in the repository
 and regenerates source/tce_generated.h and config/kitnx/tce/version.
 """
 
