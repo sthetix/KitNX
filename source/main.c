@@ -423,6 +423,15 @@ static const u8 sysmmc_tinfoil_sha256[SE_SHA_256_SIZE] = {
 	0xB7, 0x91, 0x7F, 0xE9, 0xB2, 0xC3, 0xBD, 0xF0
 };
 
+#define DOWNGRADE_FW2050_SYSTEM_NCA_PATH "bis:/Contents/registered/23ce01f1fc55e55a783162d456e5ca58.nca"
+
+static const u8 downgrade_fw2050_system_nca_sha256[SE_SHA_256_SIZE] = {
+	0x23, 0xCE, 0x01, 0xF1, 0xFC, 0x55, 0xE5, 0x5A,
+	0x78, 0x31, 0x62, 0xD4, 0x56, 0xE5, 0xCA, 0x58,
+	0x53, 0xFA, 0xED, 0x6A, 0x9A, 0x9C, 0x84, 0x48,
+	0x40, 0xC5, 0xC9, 0xD7, 0xF0, 0x27, 0x55, 0x76
+};
+
 static bool save_file(const char *path, const char *data, u32 size);
 static bool copy_file(const char *src_path, const char *dst_path);
 static bool file_sha256(const char *path, u8 *hash);
@@ -1028,30 +1037,35 @@ out:
 	wait_for_return();
 }
 
-static bool delete_downgrade_save(bool is_sysmmc)
+typedef enum
+{
+	DOWNGRADE_TARGET_REMOVED = 0,
+	DOWNGRADE_TARGET_ABSENT,
+	DOWNGRADE_TARGET_SKIPPED,
+	DOWNGRADE_TARGET_ERROR
+} downgrade_target_result_t;
+
+static downgrade_target_result_t delete_downgrade_save(bool is_sysmmc)
 {
 	const char *nand_name = is_sysmmc ? "SysMMC" : "EmuMMC";
-	bool success = false;
+	downgrade_target_result_t outcome = DOWNGRADE_TARGET_ERROR;
+	u8 system_hash[SE_SHA_256_SIZE];
+	FRESULT result;
 
-	if (is_sysmmc)
-	{
-		h_cfg.emummc_force_disable = true;
-		emu_cfg.enabled = false;
-	}
-	else
-		emu_cfg.enabled = true;
+	h_cfg.emummc_force_disable = is_sysmmc;
+	emu_cfg.enabled = !is_sysmmc;
 
 	if (emummc_storage_init_mmc())
 	{
 		EPRINTFARGS("Unable to initialize %s.", nand_name);
-		return false;
+		return outcome;
 	}
 
 	if (!emummc_storage_set_mmc_partition(EMMC_GPP))
 	{
 		EPRINTFARGS("Unable to select %s GPP.", nand_name);
 		emummc_storage_end();
-		return false;
+		return outcome;
 	}
 
 	LIST_INIT(gpt);
@@ -1062,7 +1076,7 @@ static bool delete_downgrade_save(bool is_sysmmc)
 		EPRINTFARGS("Unable to locate SYSTEM on %s.", nand_name);
 		nx_emmc_gpt_free(&gpt);
 		emummc_storage_end();
-		return false;
+		return outcome;
 	}
 
 	nx_emmc_bis_init(system_part);
@@ -1072,34 +1086,44 @@ static bool delete_downgrade_save(bool is_sysmmc)
 		nx_emmc_bis_finalize();
 		nx_emmc_gpt_free(&gpt);
 		emummc_storage_end();
-		return false;
+		return outcome;
 	}
 
-	FRESULT result = f_unlink("bis:/save/8000000000000073");
+	if (!file_sha256(DOWNGRADE_FW2050_SYSTEM_NCA_PATH, system_hash) ||
+		!hash_matches(system_hash, downgrade_fw2050_system_nca_sha256))
+	{
+		gfx_printf("%k%s is not firmware 20.5.0. Skipped; save not deleted.\n", COLOR_WARNING, nand_name);
+		outcome = DOWNGRADE_TARGET_SKIPPED;
+		goto cleanup;
+	}
+
+	result = f_unlink("bis:/save/8000000000000073");
 	if (result == FR_OK)
 	{
 		gfx_printf("%kDowngrade save removed from %s.\n", COLOR_GREEN, nand_name);
-		success = true;
+		outcome = DOWNGRADE_TARGET_REMOVED;
 	}
 	else if (result == FR_NO_FILE)
 	{
 		gfx_printf("%kDowngrade save is already absent on %s.\n", COLOR_WARNING, nand_name);
-		success = true;
+		outcome = DOWNGRADE_TARGET_ABSENT;
 	}
 	else
 		gfx_printf("%kFailed to remove the save from %s (error: %d).\n", COLOR_RED, nand_name, result);
 
+cleanup:
 	f_mount(NULL, "bis:", 1);
 	nx_emmc_bis_finalize();
 	nx_emmc_gpt_free(&gpt);
 	emummc_storage_end();
-	return success;
+	return outcome;
 }
 
 static void repair_downgrade(bool repair_sysmmc, bool repair_emummc)
 {
 	draw_kitnx_screen("Downgrade Recovery");
 	gfx_printf("%kONLY for consoles that downgraded to firmware 20.5.0.\n\n", COLOR_WARNING);
+	gfx_printf("%kTargets that do not verify as firmware 20.5.0 are skipped.\n", COLOR_WHITE);
 	gfx_printf("%kThis derives console keys and deletes SYSTEM/save/8000000000000073.\n", COLOR_WHITE);
 
 	if (!confirm_destructive_action("WARNING: This operation writes to an encrypted NAND SYSTEM partition."))
@@ -1116,6 +1140,8 @@ static void repair_downgrade(bool repair_sysmmc, bool repair_emummc)
 	bool original_force_disable = h_cfg.emummc_force_disable;
 	bool original_emu_enabled = emu_cfg.enabled;
 	bool success = true;
+	u32 repaired = 0;
+	u32 failed = 0;
 
 	if (repair_sysmmc)
 	{
@@ -1151,19 +1177,31 @@ static void repair_downgrade(bool repair_sysmmc, bool repair_emummc)
 	if (repair_sysmmc)
 	{
 		gfx_printf("%kRepairing SysMMC...\n", COLOR_WHITE);
-		success &= delete_downgrade_save(true);
+		downgrade_target_result_t result = delete_downgrade_save(true);
+		if (result == DOWNGRADE_TARGET_REMOVED || result == DOWNGRADE_TARGET_ABSENT)
+			repaired++;
+		else if (result != DOWNGRADE_TARGET_SKIPPED)
+			failed++;
 	}
 
 	if (repair_emummc && emummc_available)
 	{
 		gfx_printf("\n%kRepairing EmuMMC...\n", COLOR_WHITE);
-		success &= delete_downgrade_save(false);
+		downgrade_target_result_t result = delete_downgrade_save(false);
+		if (result == DOWNGRADE_TARGET_REMOVED || result == DOWNGRADE_TARGET_ABSENT)
+			repaired++;
+		else if (result != DOWNGRADE_TARGET_SKIPPED)
+			failed++;
 	}
 
 	sd_end();
 
-	gfx_printf(success ? "\n%kDowngrade recovery completed.\n" : "\n%kDowngrade recovery did not fully complete.\n",
-		success ? COLOR_GREEN : COLOR_WARNING);
+	if (!success || failed)
+		gfx_printf("\n%kDowngrade recovery did not fully complete.\n", COLOR_WARNING);
+	else if (!repaired)
+		gfx_printf("\n%kNo selected target is firmware 20.5.0. Nothing was changed.\n", COLOR_WARNING);
+	else
+		gfx_printf("\n%kDowngrade recovery completed.\n", COLOR_GREEN);
 
 restore:
 	h_cfg.emummc_force_disable = original_force_disable;
